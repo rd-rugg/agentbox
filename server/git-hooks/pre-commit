@@ -1,16 +1,35 @@
 #!/usr/bin/env python3
 """Global pre-commit hook on the box (core.hooksPath): blocks commits that add
 .env files or any value stored in Bitwarden, then runs the repo's own hook.
+A value that is only a public web address (an http(s) origin such as
+https://example.com, with no path, query, or credentials) is not checked: apps
+keep their site address in Bitwarden beside real secrets, and blocking every
+file that mentions the site is a false positive. A URL with a path, query or
+user info (webhooks, tokens in links, database URLs) is still checked.
 Bypass for a false positive: git commit --no-verify."""
 import json
 import os
 import re
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 MIN_LEN = 16  # shorter values (regions, flags, ports) give false positives
 ENV_FILE = re.compile(r"(^|/)\.env(\.[^/]*)?$")
 ALLOWED = re.compile(r"\.(example|sample|template|dist)$")
+
+
+def public_origin(value):
+    """True for a bare http(s) origin: scheme and host (and port), nothing that
+    could carry a secret (no user info, path beyond "/", query or fragment)."""
+    try:
+        parts = urlsplit(value.strip())
+        parts.port  # raises on a malformed port
+    except ValueError:
+        return False
+    return (parts.scheme in ("http", "https") and bool(parts.hostname)
+            and not parts.username and not parts.password
+            and parts.path in ("", "/") and not parts.query and not parts.fragment)
 
 
 def git(*args):
@@ -29,7 +48,7 @@ def main():
     out = subprocess.run(["secrets", "--all-values"], capture_output=True, text=True)
     if out.returncode == 0:
         for key, value in json.loads(out.stdout).items():
-            if len(value) >= MIN_LEN and value in added:
+            if len(value) >= MIN_LEN and not public_origin(value) and value in added:
                 problems.append(f"the value of Bitwarden secret {key} is in the staged changes")
     else:
         # Fail closed: without the values we can't tell whether a secret is being committed.
