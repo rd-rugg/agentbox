@@ -11,11 +11,12 @@
 #                            page on this laptop: sign in to a site, then the agents work there
 #   box names [BOX]          give running sessions their short names BOX/SESSION now (messaging on)
 #   box stop [SESSION] [--yes]           end one session (its conversation stays saved)
-#   box resize TYPE [BOX] [--yes] [--force]  change the server type now, keeping the disk (1-2 min)
+#   box resize TYPE [BOX] [--yes] [--force] [--stop-agents]  change the server type now, keeping the disk (1-2 min)
 #   box prices | plan [BOX] | budget [TYPE]  price table / what open would pick / the most you'll pay
-#   box close [BOX...|--idle] [--force]  save sessions, snapshot, delete the box(es): stops the cost
-#   box move [PROJECT] --to BOX|new [--yes] [--force]  move a project (files, conversations) to another box
-#                                        (--force: even while agents outside the tabs are working)
+#   box close [BOX...|--idle] [--force] [--stop-agents]  save sessions, snapshot, delete the box(es): stops the cost
+#   box move [PROJECT] --to BOX|new [--yes] [--stop-agents]  move a project (files, conversations) to another box
+#                            --force (close, resize): even with work that isn't on GitHub (the snapshot or disk keeps it)
+#                            --stop-agents (close, resize, move): even while agents outside the tabs work (they stop mid-turn)
 #   box login codex [--box BOX]          sign in to Codex on a box with your ChatGPT account (once)
 #                                        (login acts on --box, else the box of the project you are in, else the box that is up)
 #   box login aws [PROFILE] [--box BOX]  your AWS SSO config (no keys) + a device-code login on the box
@@ -138,13 +139,14 @@ session_for() {
 
 # Options shared by the commands: sets AGENT, YES, ON (--box), TO (--to) and ARGS.
 parse_args() {
-  AGENT=""; YES="${BOX_YES:-0}"; FORCE=0; ON=""; TO=""; RESUME=""; AS=""; ARGS=()
+  AGENT=""; YES="${BOX_YES:-0}"; FORCE=0; STOP_AGENTS=0; ON=""; TO=""; RESUME=""; AS=""; ARGS=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --agent) AGENT="${2:?--agent needs claude or codex}"; shift 2 ;;
       --agent=*) AGENT="${1#--agent=}"; shift ;;
       --yes | -y) YES=1; shift ;;
       --force) FORCE=1; shift ;;
+      --stop-agents) STOP_AGENTS=1; shift ;;
       --box) ON="${2:?--box needs a box name}"; shift 2 ;;
       --to) TO="${2:?--to needs a box name or new}"; shift 2 ;;
       --resume) RESUME="${2:?--resume needs a conversation id (box session ls NAME)}"; shift 2 ;;
@@ -404,6 +406,7 @@ open_one() {
 # Refuse (or ask, in a terminal) when the box holds work that isn't on GitHub.
 check_pending() {
   local pending
+  [ "${FORCE:-0}" != 1 ] || return 0
   case "$(server_status)" in
     none) return 0 ;;
     running) ;;
@@ -419,29 +422,30 @@ check_pending() {
   [[ "$ok" =~ ^[Yy] ]]
 }
 
-# Agents another program started on box $NAME (T3 Code, a script) that are working now:
-# closing, resizing or moving would stop them mid-turn. Same rule as check_pending: a terminal
-# asks, anything else refuses, --force skips. $1: only those in this folder of the box's home
+# Agents another program started on box $NAME (T3 Code, a script, a build runner's own tmux
+# server) that are working now: closing, resizing or moving would stop them mid-turn. A
+# terminal asks, anything else refuses, and only --stop-agents skips: --force (unpushed work)
+# doesn't, since a lost turn can't be got back. $1: only those in this folder of the box's home
 # (work/PROJECT, for a move).
 # A box whose box script predates --agents isn't asked (it would start a session by that name).
 BOX_HAS_AGENTS='grep -q -- "--agents)" "$(command -v box)"'
 check_agents() {  # [FOLDER...]
   local working ok
-  [ "${FORCE:-0}" != 1 ] || return 0
+  [ "${STOP_AGENTS:-0}" != 1 ] || return 0
   [ "$(server_status)" = running ] || return 0
   local rows
   # A box that can't be asked might have one: say so rather than go ahead. A box from before
   # agentbox-agents answers nothing, which is fine.
   if ! rows=$(bssh "if $BOX_HAS_AGENTS; then box --agents; fi" 2>/dev/null); then
     echo "Couldn't check $NAME for agents working outside its tabs (no answer over ssh)." >&2
-    echo "Rerun with --force to go ahead without the check." >&2
+    echo "Rerun with --stop-agents to go ahead without the check (with the owner's OK: a working agent stops mid-turn)." >&2
     return 1
   fi
   working=$(agents_text working "$(printf '%s\n' "$@")" <<< "$rows") || true
   [ -n "$working" ] || return 0
   echo "$NAME has agents working outside its tabs, started by another program; this would stop them mid-turn:"
   echo "$working"
-  [ -t 0 ] || { echo "Let them finish first, or rerun with --force." >&2; return 1; }
+  [ -t 0 ] || { echo "Let them finish first, or rerun with --stop-agents (with the owner's OK)." >&2; return 1; }
   read -rp "Go ahead anyway? [y/N] " ok
   [[ "$ok" =~ ^[Yy] ]]
 }
@@ -532,6 +536,13 @@ if "mem_total_mb" not in l:   # the box runs an older box script (up.sh updates 
 gb = lambda mb: f"{mb / 1024:.1f}"
 swap = f", swap {gb(l['swap_used_mb'])} of {gb(l['swap_total_mb'])} GB used" if l.get("swap_total_mb") else ", no swap"
 print(f"Load: {gb(l['mem_avail_mb'])} of {gb(l['mem_total_mb'])} GB memory free{swap}, CPU load {l['load1']:.1f} on {l['cpus']} cores")
+t = l.get("tidy") or {}
+if t.get("done") or t.get("listed"):   # the box's hourly clean-up (agentbox-tidy)
+    import time
+    when = time.strftime("%H:%M", time.localtime(t["at"])) if t.get("at") else "?"
+    print(f"Clean-up at {when}: " + ("; ".join(t.get("done") or []) or "nothing to do"))
+    if t.get("listed"):
+        print("  Left alone, for you to decide: " + "; ".join(x.split(": ", 1)[-1] for x in t["listed"]))
 short_mem = (l.get("mem_stall_pct") or 0) >= 10 or l["mem_avail_mb"] < l["mem_total_mb"] * 0.05
 short_cpu = l["load1"] > 2 * l["cpus"]
 if short_mem or short_cpu:
@@ -1179,7 +1190,7 @@ cmd_ls() {
 
 cmd_close() {
   parse_args "$@"
-  local b h force="$FORCE" idle=0
+  local b h idle=0
   local -a boxes=() ready=()
   for b in "${ARGS[@]+"${ARGS[@]}"}"; do
     case "$b" in
@@ -1201,7 +1212,7 @@ cmd_close() {
   [ ${#boxes[@]} -gt 0 ] || { echo "Nothing to close."; return; }
   # Ask about unpushed work one box at a time, then close the rest in parallel.
   for b in "${boxes[@]}"; do
-    if [ "$force" = 1 ] || { on_box "$b" check_pending && on_box "$b" check_agents; }; then ready+=("$b"); fi
+    if on_box "$b" check_pending && on_box "$b" check_agents; then ready+=("$b"); fi
   done
   [ ${#ready[@]} -gt 0 ] || return 1
   sync_all

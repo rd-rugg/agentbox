@@ -28,18 +28,27 @@ MARK = "# agentbox: box sync writes this block (BOX_T3=1); edits here are replac
 
 
 def profile():
-    """The Windows profile as a WSL path: BOX_WINDOWS_PROFILE, else %USERPROFILE% through cmd.exe."""
+    """The Windows profile as a WSL path: BOX_WINDOWS_PROFILE, else %USERPROFILE% through cmd.exe;
+    None when it can't be found. cmd.exe sometimes answers nothing (Windows interop busy, or a
+    shell without it), and wslpath turns "" into ".": the current folder then passed for the
+    profile, and ssh-keygen.exe failed on a relative path. Only an existing absolute folder
+    counts; cmd.exe gets a second try."""
     p = os.environ.get("BOX_WINDOWS_PROFILE")
     if p:
         return p
     if not shutil.which("cmd.exe") or not shutil.which("wslpath"):
         return None
-    try:
-        win = subprocess.run(["cmd.exe", "/c", "echo %USERPROFILE%"], capture_output=True, text=True,
-                             timeout=20, cwd="/mnt/c").stdout.strip()
-        return subprocess.run(["wslpath", "-u", win], capture_output=True, text=True, timeout=20).stdout.strip() or None
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+    for _ in range(2):
+        try:
+            win = subprocess.run(["cmd.exe", "/c", "echo %USERPROFILE%"], capture_output=True, text=True,
+                                 timeout=20, cwd="/mnt/c").stdout.strip()
+            if re.match(r"[A-Za-z]:\\", win):
+                p = subprocess.run(["wslpath", "-u", win], capture_output=True, text=True, timeout=20).stdout.strip()
+                if os.path.isabs(p) and os.path.isdir(p):
+                    return p
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
 
 
 def block(name, host, user, identity):
@@ -146,8 +155,11 @@ def locked(fn):
 @locked
 def sync(name, host, user):
     prof = profile()
+    if not prof and not (shutil.which("cmd.exe") and shutil.which("wslpath")):
+        return None   # not on Windows: nothing to do
     if not prof:
-        return None
+        sys.exit("Couldn't find your Windows profile folder (cmd.exe gave no answer): run box open again,"
+                 " or set BOX_WINDOWS_PROFILE in box.conf (e.g. /mnt/c/Users/me).")
     ssh_dir = os.path.join(prof, ".ssh")
     pub = ensure_key(ssh_dir)
     identity = "~/.ssh/" + KEY

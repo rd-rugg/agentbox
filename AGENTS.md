@@ -40,7 +40,7 @@ uvx --from shellcheck-py shellcheck -x -S warning box lib.sh setup.sh up.sh down
   scripts/publish.sh
 python3 -m unittest discover -s tests
 node --check server/novnc/agentbox-clipboard.js && node --check server/novnc/agentbox-clipboard-keys.js
-python3 -m py_compile clipboard.py winssh.py server/bin/agentbox-clipboard server/bin/agentbox-tty server/bin/agentbox-agents server/bin/agentbox-t3 onboard.py projects.py sessions.py readiness.py pool.py server_types.py env_to_bitwarden.py agent_setup.py mcp_sync.py server/secrets server/bin/agentbox-mcp server/bin/agentbox-browser-relay server/bin/agentbox-name server/bin/agentbox-browser-router server/bin/agentbox-git server/bin/agentbox-mise-defaults server/bin/github-token server/git-hooks/pre-commit scripts/publish_gates.py
+python3 -m py_compile clipboard.py winssh.py server/bin/agentbox-clipboard server/bin/agentbox-tty server/bin/agentbox-agents server/bin/agentbox-t3 server/bin/agentbox-tidy onboard.py projects.py sessions.py readiness.py pool.py server_types.py env_to_bitwarden.py agent_setup.py mcp_sync.py server/secrets server/bin/agentbox-mcp server/bin/agentbox-browser-relay server/bin/agentbox-name server/bin/agentbox-browser-router server/bin/agentbox-git server/bin/agentbox-mise-defaults server/bin/github-token server/git-hooks/pre-commit scripts/publish_gates.py
 rm -rf __pycache__ tests/__pycache__ server/__pycache__ server/git-hooks/__pycache__ server/bin/__pycache__ scripts/__pycache__
 claude plugin validate .
 ```

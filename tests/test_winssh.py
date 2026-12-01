@@ -49,6 +49,20 @@ class WindowsSsh(unittest.TestCase):
         with open(os.path.join(self.ssh, name), "w") as fh:
             fh.write(text)
 
+    def test_no_answer_from_windows_is_no_profile_not_the_current_folder(self):
+        # cmd.exe answered nothing, and wslpath turns "" into "."
+        bin_dir = os.path.join(self.tmp, "bin")
+        self.stub(bin_dir, "cmd.exe", "exit 0\n")
+        self.stub(bin_dir, "wslpath", '[ -n "${@: -1}" ] && echo "${@: -1}" || echo .\n')
+        here = os.path.join(self.tmp, "project")
+        os.makedirs(here)
+        env = {k: v for k, v in self.env.items() if k != "BOX_WINDOWS_PROFILE"}
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "winssh.py"), "sync", "agentbox-3", "h", "dev"],
+                           env=env, cwd=here, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("Couldn't find your Windows profile folder", r.stderr)
+        self.assertEqual(os.listdir(here), [])   # no .ssh made where it ran
+
     def test_sync_adds_a_block_key_and_host_key_and_keeps_the_users_entries(self):
         self.write("config", USER_CONFIG)
         self.write("known_hosts", "github.com ssh-ed25519 AAAAgh\n")

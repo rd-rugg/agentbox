@@ -15,7 +15,7 @@ apt_install() { sudo -E apt-get install -y -qq "$@" >/dev/null; }
 
 # --- Helpers and config from ./server -----------------------------------------
 sudo install -m 755 "$SRC/secrets" "$SRC/bin/box" "$SRC/bin/git-credential-box" "$SRC/bin/agentbox-mcp" \
-  "$SRC/bin/agentbox-browser" "$SRC/bin/agentbox-browser-relay" "$SRC/bin/agentbox-browser-router" "$SRC/bin/github-token" "$SRC/bin/agentbox-git" "$SRC/bin/agentbox-mise-defaults" "$SRC/bin/agentbox-name" "$SRC/bin/agentbox-clipboard" "$SRC/bin/agentbox-tty" "$SRC/bin/agentbox-agents" "$SRC/bin/agentbox-t3" /usr/local/bin/
+  "$SRC/bin/agentbox-browser" "$SRC/bin/agentbox-browser-relay" "$SRC/bin/agentbox-browser-router" "$SRC/bin/github-token" "$SRC/bin/agentbox-git" "$SRC/bin/agentbox-mise-defaults" "$SRC/bin/agentbox-name" "$SRC/bin/agentbox-clipboard" "$SRC/bin/agentbox-tty" "$SRC/bin/agentbox-agents" "$SRC/bin/agentbox-t3" "$SRC/bin/agentbox-tidy" /usr/local/bin/
 # The browser viewer's clipboard shared with the laptop (agentbox-browser adds it to noVNC's page).
 sudo install -D -m 644 -t /usr/local/share/agentbox/novnc "$SRC/novnc/agentbox-clipboard.js" "$SRC/novnc/agentbox-clipboard-keys.js"
 sudo ln -sfn box /usr/local/bin/cs   # older name, still used by sessions started before the rename
@@ -163,6 +163,39 @@ else
   say "couldn't install earlyoom; a box that runs out of memory can freeze until it's reset"
 fi
 
+# Hourly clean-up (agentbox-tidy): leftovers of ended agent sessions, big idle TypeScript checkers
+# while memory is short, old download caches. BOX_TIDY=0 turns it off.
+tidy_unit="[Unit]
+Description=agentbox clean-up: leftovers of ended agent sessions and old caches
+[Service]
+Type=oneshot
+User=$USER
+Environment=HOME=$HOME
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/agentbox-tidy run
+Nice=10
+IOSchedulingClass=idle"
+tidy_timer='[Unit]
+Description=agentbox clean-up every hour
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+[Install]
+WantedBy=timers.target'
+if [ "${BOX_TIDY:-1}" = 1 ]; then
+  if [ "$(cat /etc/systemd/system/agentbox-tidy.service 2>/dev/null)" != "$tidy_unit" ] \
+      || [ "$(cat /etc/systemd/system/agentbox-tidy.timer 2>/dev/null)" != "$tidy_timer" ]; then
+    printf '%s\n' "$tidy_unit" | sudo tee /etc/systemd/system/agentbox-tidy.service >/dev/null
+    printf '%s\n' "$tidy_timer" | sudo tee /etc/systemd/system/agentbox-tidy.timer >/dev/null
+    sudo systemctl daemon-reload
+  fi
+  systemctl is-enabled agentbox-tidy.timer >/dev/null 2>&1 || sudo systemctl enable --now agentbox-tidy.timer >/dev/null 2>&1 \
+    || say "the hourly clean-up didn't start; see: systemctl status agentbox-tidy.timer"
+elif systemctl is-enabled agentbox-tidy.timer >/dev/null 2>&1; then
+  sudo systemctl disable --now agentbox-tidy.timer >/dev/null 2>&1 || true
+fi
+
 # RAM-only folder for the Bitwarden token and file secrets; never in a snapshot.
 echo 'd /run/agentbox 0700 dev dev -' | sudo tee /etc/tmpfiles.d/agentbox.conf >/dev/null
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/agentbox.conf
@@ -252,11 +285,18 @@ fi
 # --- Optional: Docker, Playwright ------------------------------------------------
 if [ "${BOX_DOCKER:-0}" = 1 ] && ! command -v docker >/dev/null; then
   say "installing docker"
-  sudo apt-get update -qq && apt_install docker.io docker-compose-v2
+  sudo apt-get update -qq && apt_install docker.io docker-compose-v2 docker-buildx
   # Published ports bind to localhost unless a compose file says otherwise (Docker bypasses ufw).
   echo '{ "ip": "127.0.0.1" }' | sudo tee /etc/docker/daemon.json >/dev/null
   sudo usermod -aG docker "$USER"
   sudo systemctl restart docker
+fi
+# buildx: docker build --load and the builds of tools such as Wrangler's containers need it.
+# Wherever Ubuntu's Docker is, also one an agent installed itself or one from before this
+# line (Docker's own packages bring their own buildx, docker-buildx-plugin).
+if dpkg -s docker.io >/dev/null 2>&1 && ! dpkg -s docker-buildx >/dev/null 2>&1; then
+  say "installing docker buildx"
+  { sudo apt-get update -qq && apt_install docker-buildx; } || say "couldn't install docker-buildx; docker build --load won't work"
 fi
 if [ "${BOX_PLAYWRIGHT:-0}" = 1 ]; then
   mcp="@playwright/mcp@$PLAYWRIGHT_MCP_VERSION"

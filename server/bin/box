@@ -9,6 +9,7 @@
 #   box doctor              tool versions, secrets, GitHub and Tailscale status
 #   box ls [--json] | status  this box's projects and sessions, its load and what it costs
 #   box price [--json]      what this box costs per hour (written by the laptop on every sync)
+#   box tidy [--dry-run]    the hourly clean-up now: leftovers of ended agent sessions, old caches
 #   box browser [NAME] [--stop]  start (or stop) the project's browser and print a link to it
 #                           for the user (Ctrl+click in a box tab): they sign in to a site there
 #                           before you use it. NAME defaults to the project of this folder
@@ -440,7 +441,12 @@ def stall(kind):   # % of the last 60 s that all tasks waited for memory / some 
     except (OSError, KeyError, ValueError):
         return None
 top = subprocess.run(["ps", "-eo", "rss=,comm=", "--sort=-rss"], capture_output=True, text=True).stdout.splitlines()[:5]
+try:   # agentbox-tidy's last run
+    tidy = json.load(open(os.path.expanduser("~/.local/state/agentbox/tidy.json"))).get("last", {})
+except (OSError, ValueError):
+    tidy = {}
 print(json.dumps({
+    "tidy": tidy,
     "mem_total_mb": mem["MemTotal"], "mem_avail_mb": mem["MemAvailable"],
     "swap_total_mb": mem.get("SwapTotal", 0), "swap_used_mb": mem.get("SwapTotal", 0) - mem.get("SwapFree", 0),
     "load1": round(os.getloadavg()[0], 2), "cpus": os.cpu_count(),
@@ -527,6 +533,10 @@ PY
     start "${2:?usage: box attach NAME}"
     exec tmux attach -t "=$2"
     ;;
+  tidy)   # the hourly clean-up now (agentbox-tidy); --dry-run: only say what it would do
+    shift
+    exec agentbox-tidy run "$@"
+    ;;
   price)
     price_file="$HOME/.config/agentbox/price.json"
     [ -s "$price_file" ] || { echo "No price recorded yet: the laptop writes it on its next sync (box open, up.sh)." >&2; exit 1; }
@@ -571,6 +581,11 @@ print(json.dumps({"boxes": [box]}, indent=2))'
       "$0" price 2>/dev/null || true
       echo "Sessions: $(tmux list-sessions -F "#{session_name}" 2>/dev/null | paste -sd" " - || true)"
       "$0" --ls | awk -F'\t' '{printf "  %-24s %s%s\n", $1, $2, ($5 ? " (" $5 ")" : "")}'
+      agentbox-tidy last 2>/dev/null | python3 -c '
+import json, sys, time
+t = json.loads(sys.stdin.read() or "{}")
+if t.get("at"):
+    print(time.strftime("Clean-up at %H:%M: ", time.localtime(t["at"])) + ("; ".join(t.get("done") or []) or "nothing to do"))' || true
     fi
     ;;
   open|close|add|check|sync|data|login|setup|tick|t3|names|ssh|session|stop|resize|move|prices|plan|budget)

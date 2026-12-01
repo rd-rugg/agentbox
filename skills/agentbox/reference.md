@@ -8,7 +8,7 @@ on the laptop unless noted.
 Every setting, with its default and meaning, is at the top of `${CLAUDE_PLUGIN_ROOT}/lib.sh`;
 `~/.config/agentbox/box.conf` (shell syntax `KEY=value`) overrides them. When a change
 applies:
-- What gets installed on the box (`BOX_AGENTS`, `BOX_PLAYWRIGHT`, `BOX_DOCKER`, `BOX_T3`,
+- What gets installed on the box (`BOX_AGENTS`, `BOX_PLAYWRIGHT`, `BOX_DOCKER`, `BOX_T3`, `BOX_TIDY`,
   the ports): `${CLAUDE_PLUGIN_ROOT}/up.sh` once (safe while the box runs;
   `BOX_NAME=agentbox-2` for another), or the box's next start.
 - Session modes (`BOX_CLAUDE_PERMISSIONS`, `BOX_CODEX_PERMISSIONS`, `BOX_REMOTE_CONTROL`):

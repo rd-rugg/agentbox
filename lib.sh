@@ -52,6 +52,7 @@ export BOX_TYPE="${BOX_TYPE:-}"               # set to force exactly one type
 export BOX_DOCKER="${BOX_DOCKER:-0}"               # 1: install Docker on the box
 BOX_PLAYWRIGHT="${BOX_PLAYWRIGHT:-0}"         # 1: install Playwright's Chromium + system libraries
 BOX_AGENTS="${BOX_AGENTS:-claude}"            # agents to install: "claude" or "claude codex"
+BOX_TIDY="${BOX_TIDY:-1}"                     # 1: hourly clean-up on the box (agentbox-tidy); 0: off
 BOX_AGENT_SYNC="${BOX_AGENT_SYNC:-${BOX_CLAUDE_SYNC:-0}}"  # 1: mirror your laptop's Claude/Codex rules, skills, plugins
 # Permission mode box sessions start in. Claude: auto, bypass (--dangerously-skip-permissions),
 # manual, acceptEdits, plan or dontAsk. Codex: auto (--approve-for-me), bypass
@@ -449,8 +450,8 @@ sync_config() {
   bscp -qr "$SERVER_DIR" "$NAME:/tmp/agentbox-sync"
   push_bws_token   # before install.sh, which may need secrets (e.g. the Tailscale key)
   [ "$BOX_AGENT_SYNC" = 1 ] && [[ " $BOX_AGENTS " == *" codex "* ]] && sync_codex_config
-  bssh "$(printf 'BWS_VERSION=%q PLAYWRIGHT_MCP_VERSION=%q BOX_NAME=%q BOX_GIT_NAME=%q BOX_GIT_EMAIL=%q BOX_DOCKER=%q BOX_PLAYWRIGHT=%q BOX_AGENTS=%q BOX_MCP_CALLBACK_PORT=%q BOX_BROWSER_VIEW_PORT=%q BOX_T3=%q %sbash /tmp/agentbox-sync/install.sh' \
-    "$BWS_VERSION" "$PLAYWRIGHT_MCP_VERSION" "$NAME" "$BOX_GIT_NAME" "$BOX_GIT_EMAIL" "$BOX_DOCKER" "$BOX_PLAYWRIGHT" "$BOX_AGENTS" "$(mcp_port)" "$(view_port)" "$BOX_T3" "$(permission_env)")"
+  bssh "$(printf 'BWS_VERSION=%q PLAYWRIGHT_MCP_VERSION=%q BOX_NAME=%q BOX_GIT_NAME=%q BOX_GIT_EMAIL=%q BOX_DOCKER=%q BOX_PLAYWRIGHT=%q BOX_AGENTS=%q BOX_MCP_CALLBACK_PORT=%q BOX_BROWSER_VIEW_PORT=%q BOX_T3=%q BOX_TIDY=%q %sbash /tmp/agentbox-sync/install.sh' \
+    "$BWS_VERSION" "$PLAYWRIGHT_MCP_VERSION" "$NAME" "$BOX_GIT_NAME" "$BOX_GIT_EMAIL" "$BOX_DOCKER" "$BOX_PLAYWRIGHT" "$BOX_AGENTS" "$(mcp_port)" "$(view_port)" "$BOX_T3" "$BOX_TIDY" "$(permission_env)")"
   push_price
   [ "$BOX_AGENT_SYNC" = 1 ] && sync_claude
   sync_windows_ssh

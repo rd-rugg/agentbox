@@ -105,6 +105,10 @@ on GitHub and for agents still working, and asks.
 - **Several boxes:** projects spread over a pool of boxes; `box move` and `box resize`
   change where and on what they run.
 - **Codex** next to Claude Code, in the same tabs.
+- **Tidies up after agents:** every hour the box stops what ended sessions left running and
+  deletes their temporary folders, stops big idle TypeScript checkers while memory is short,
+  and clears old download caches. Browsers, conversations and your files are never touched.
+  `box ls` shows what it did (`BOX_TIDY=0` turns it off).
 - **Messages between sessions** on the boxes and your laptop, through Claude Code's
   Remote Control.
 - **[T3 Code](https://github.com/pingdotgg/t3code):** its desktop, web and phone apps can

@@ -28,6 +28,12 @@ When memory runs out, every session crawls and the kernel kills the biggest proc
   shows "Killed". Run it again narrower, not in a loop.
 - Don't kill other sessions' processes; tell the user what you see (`box ls` shows this box's
   projects, sessions and load; `box price` what it costs per hour).
+- An hourly clean-up (`box tidy`, `--dry-run` to preview) stops what an ended session left
+  running from its temporary folder (`/tmp/claude-UID/...`) and deletes that folder, and stops
+  a big idle TypeScript checker while memory is short (it restarts on the next request). What
+  you start yourself is safe while your session runs; something meant to outlive your
+  session (a server for the user) belongs in the project folder or `~/work`, not in a temporary
+  folder.
 - Disk: `df -h ~`. Clean build caches you created rather than letting it fill up.
 - If it's consistently too small, the user can run `box resize TYPE` on the laptop
   (`box prices` there lists types, e.g. cx33 = 4 vCPU/8 GB; 1-2 minutes, sessions

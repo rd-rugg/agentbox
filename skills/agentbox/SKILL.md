@@ -55,9 +55,11 @@ stops; ask which, then `box open BOX`). Run by you, `box open` with one box, or
 `--yes` only after the user agreed. `box close` saves sessions, snapshots and
 deletes; it refuses while work exists only on the box (uncommitted/unpushed), listing
 it: push it, or `box close BOX --force` for that box with the user's OK (the work
-stays in the snapshot; without BOX, `--force` applies to every box). `--force` also
-skips the check for agents working outside the tabs (T3 Code's, or those on another tmux server such as a build runner's), stopping them mid-turn:
-say so when asking. A refused close
+stays in the snapshot; without BOX, `--force` applies to every box). Agents working
+outside the tabs (T3 Code's, or those on another tmux server such as a build runner's)
+stop close, resize and move too; only `--stop-agents` goes ahead, stopping them mid-turn
+(a lost turn can't be got back). Never add it on your own: ask the user, naming the agents,
+and use it only on their explicit OK for that box. A refused close
 leaves the box up and billing: the command exits non-zero, and `box ls` shows which
 boxes are still up.
 
@@ -146,7 +148,7 @@ what the last Ctrl+V asked for.
 **T3 Code on the boxes** (`BOX_T3=1`): the user drives the box's agents from T3 Code's apps;
 agentbox installs its server and gives its agents the tabs' environment and sign-in. Agents
 outside the tabs show in `box ls`. While one is working, close, resize and move ask in a
-terminal and refuse without one: tell the user which, never add `--force` without their OK. `box t3 pair [BOX]` prints a pairing link,
+terminal and refuse without one: tell the user which, never add `--stop-agents` without their OK. `box t3 pair [BOX]` prints a pairing link,
 a credential: hand the command to the user to run in their own terminal; never run it to
 relay the link. A closed box is unreachable from T3 Code until `box open`.
 
@@ -216,12 +218,12 @@ get a bigger one now use `box resize`, to keep it `BOX_MIN_RAM` in box.conf.
 | `box plan [BOX]`, `box prices` | What open would pick; price table and budget | No |
 | `box doctor [--json]` | Every prerequisite, and who fixes it (user/agent) | No |
 | `box open [BOX\|--all] [--yes]` | Start if down (billing), reopen sessions, tabs; several boxes: bare = running ones only | Yes |
-| `box close [BOX…\|--idle] [--force]` | Save sessions, snapshot, delete (asks, or refuses without a terminal, while agents outside the tabs work; `--force` skips that and the unpushed-work check) | Yes |
+| `box close [BOX…\|--idle] [--force] [--stop-agents]` | Save sessions, snapshot, delete (asks, or refuses without a terminal, with unpushed work or while agents outside the tabs work; `--force` skips the unpushed-work check, `--stop-agents` the agents check) | Yes |
 | `box t3 pair [BOX]` | Pairing link for T3 Code's phone/browser apps (`BOX_T3=1`); the user runs it | The user runs it |
 | `box attach [NAME] [--agent codex] [--resume ID --as LABEL] [--yes]` | Open a session in a tab | If the box is down |
 | `box new [NAME\|OWNER/REPO] [--as LABEL] [--agent codex] [--box BOX] [--yes]` | New conversation (repo cloned first) | If a box would open |
 | `box stop [SESSION] [--yes]` | End one session (`--yes` needed without a terminal) | Yes |
-| `box resize TYPE [BOX] [--yes] [--force]` | Change type now within budget, disk kept (`--yes` without a terminal; asks or refuses while an agent outside the tabs works, `--force` goes ahead) | Yes |
+| `box resize TYPE [BOX] [--yes] [--stop-agents]` | Change type now within budget, disk kept; the box restarts (`--yes` without a terminal; asks or refuses while an agent outside the tabs works, `--stop-agents` goes ahead) | Yes |
 | `box session push\|pull [NAME[/WORKTREE]] [--last\|--all\|--id ID] [--dry-run\|--fix]` | Carry Claude conversations laptop ↔ box (worktrees too) | Push/pull if asked |
 | `box session ls [NAME]` | Each side's conversations | No |
 | `box add PATH [NAME] [--box BOX] [--yes]`, `box check [PATH\|NAME]` | Register a project and clone it; what wouldn't move | `add`: yes |
@@ -229,7 +231,7 @@ get a bigger one now use `box resize`, to keep it `BOX_MIN_RAM` in box.conf.
 | `box sync [NAME] [--pull-setup\|--push-setup]` | Claude memory both ways, personal agent setup onto the box (attach/open do it too) | `--push-setup` overwrites the box's changes: yes |
 | `box login aws [PROFILE] [--box BOX]` | AWS config (no keys) + device-code login; you run it, the user approves the link | If asked |
 | `box login codex [--box BOX]` | Codex sign-in in the browser; interactive, the user runs it | — |
-| `box move [PROJECT] --to BOX\|new [--yes] [--force]` | Move a project to another box (pool): its sessions stop and restart there; the old copy stays as `~/work/NAME.moved-to-BOX` (asks or refuses while an agent outside the tabs works; `--force` goes ahead) | Yes |
+| `box move [PROJECT] --to BOX\|new [--yes] [--stop-agents]` | Move a project to another box (pool): its sessions stop and restart there; the old copy stays as `~/work/NAME.moved-to-BOX` (asks or refuses while an agent outside the tabs works; `--stop-agents` goes ahead) | Yes |
 | `box budget [TYPE]` | The most expensive type allowed (user's choice only) | User decides |
 | `box browser [NAME] [--via-laptop] [--persist] [--stop]` | The project's browser on its box, opened in a page on the laptop | `--stop`: yes |
 | `box names [BOX]` | Give running sessions their short names now: types `/rename` into idle ones with nothing typed | Yes (it types into the user's sessions) |

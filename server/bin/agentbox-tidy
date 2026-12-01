@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Hourly clean-up on the box (agentbox-tidy.timer; `box tidy` runs it now, --dry-run shows it).
+
+Only what can't be missed, decided by fixed rules:
+  - Leftovers of ended agent sessions: a process nothing owns any more (its parent is gone),
+    running from a Claude session's temporary folder (/tmp/claude-UID/PROJECT/SESSION) whose
+    session has ended, is stopped. Such a folder, once no process uses it and nothing was
+    written in it for 6 hours, is deleted.
+  - A TypeScript checker (tsserver) of 1 GB or more that used no CPU for 2 hours is stopped,
+    but only while memory is short (under 30% available): its language server starts a new
+    one on the next request.
+  - Once a day: apt's download cache, mise's own prune, npx installs unused for 30 days, and
+    Docker build cache unused for a week.
+Never touched: running sessions and their processes, browsers (an agent may come back to a
+site it signed in to), Claude's and Codex's conversations, project folders, Docker images and
+Playwright's browser builds (Playwright removes the builds no project uses itself). Docker
+images no container uses are listed, not removed.
+
+A session counts as running when a Claude process has a file open in its folder, names it
+(--resume ID), or its conversation file changed in the last 6 hours. Anything unsure stays.
+The last run's summary is in ~/.local/state/agentbox/tidy.json (box ls shows it), each
+action in tidy.log next to it.
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+UID = os.getuid()
+HOME = os.path.expanduser("~")
+TMP = f"/tmp/claude-{UID}"
+STATE_DIR = os.path.join(HOME, ".local/state/agentbox")
+STATE = os.path.join(STATE_DIR, "tidy.json")
+LOG = os.path.join(STATE_DIR, "tidy.log")
+SESSION_DIR = re.compile(re.escape(TMP) + r"/[^/]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+GRACE_S = 600            # a leftover must be this old: a session's own helpers start detached
+FOLDER_QUIET_S = 6 * 3600
+CHECKER_IDLE_S = 2 * 3600
+CHECKER_MIN_MB = 1024
+MEM_SHORT = 0.30
+CACHE_EVERY_S = 23 * 3600
+NPX_UNUSED_S = 30 * 86400
+
+
+# --- reading the box -----------------------------------------------------------------------
+
+def processes():
+    """This user's processes: pid, ppid, comm, args, cwd, open paths, start (epoch s), rss and
+    swap (MB), cpu (clock ticks)."""
+    tick = os.sysconf("SC_CLK_TCK")
+    boot = next(float(l.split()[1]) for l in open("/proc/stat") if l.startswith("btime"))
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        p = f"/proc/{d}"
+        try:
+            if os.stat(p).st_uid != UID:
+                continue
+            stat = open(f"{p}/stat").read()
+            comm = stat[stat.index("(") + 1:stat.rindex(")")]
+            f = stat[stat.rindex(")") + 2:].split()
+            status = dict(l.split(":", 1) for l in open(f"{p}/status") if ":" in l)
+            args = open(f"{p}/cmdline", "rb").read().decode(errors="replace").split("\0")[:-1]
+            try:
+                cwd = os.readlink(f"{p}/cwd")
+            except OSError:
+                cwd = ""
+            files = []
+            try:
+                for fd in os.listdir(f"{p}/fd"):
+                    try:
+                        files.append(os.readlink(f"{p}/fd/{fd}"))
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+            mb = lambda k: int(status.get(k, "0 kB").split()[0]) // 1024
+            out.append({"pid": int(d), "ppid": int(f[1]), "comm": comm, "args": args, "cwd": cwd, "files": files,
+                        "start": boot + int(f[19]) / tick, "rss_mb": mb("VmRSS"), "swap_mb": mb("VmSwap"),
+                        "cpu": int(f[11]) + int(f[12])})
+        except (OSError, ValueError, IndexError, StopIteration):
+            continue
+    return out
+
+
+def session_folders():
+    """Each /tmp/claude-UID/PROJECT/SESSION folder: its newest change (epoch s)."""
+    out = {}
+    try:
+        projects = os.listdir(TMP)
+    except OSError:
+        return out
+    for proj in projects:
+        base = os.path.join(TMP, proj)
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(base, name)
+            if not UUID.fullmatch(name) or os.path.islink(path) or not os.path.isdir(path):
+                continue
+            newest = os.lstat(path).st_mtime
+            for root, dirs, files in os.walk(path):
+                for n in dirs + files:
+                    try:
+                        newest = max(newest, os.lstat(os.path.join(root, n)).st_mtime)
+                    except OSError:
+                        pass
+            out[path] = newest
+    return out
+
+
+def recent_conversations(now):
+    """Session ids whose Claude conversation file changed in the last FOLDER_QUIET_S."""
+    ids = set()
+    for root, _, files in os.walk(os.path.join(HOME, ".claude/projects")):
+        for n in files:
+            if n.endswith(".jsonl") and UUID.fullmatch(n[:-6]):
+                try:
+                    if now - os.path.getmtime(os.path.join(root, n)) < FOLDER_QUIET_S:
+                        ids.add(n[:-6])
+                except OSError:
+                    pass
+    return ids
+
+
+# --- deciding (pure) ------------------------------------------------------------------------
+
+def is_claude(p):
+    return p["comm"] == "claude" or (p["args"] and os.path.basename(p["args"][0]) == "claude")
+
+
+def session_of(path):
+    m = SESSION_DIR.match(path or "")
+    return m.group(0) if m else None
+
+
+def touches(p):
+    """The session folders a process runs from or has open."""
+    return {s for s in [session_of(p["cwd"])] + [session_of(f) for f in p["files"]] + [session_of(a) for a in p["args"]] if s}
+
+
+def live_sessions(procs, folders, recent_ids):
+    """Folders of sessions that still run: open in a Claude process, named on one's command
+    line, or with a conversation file that changed recently."""
+    live = set()
+    named = set()
+    for p in procs:
+        if is_claude(p):
+            live |= {s for s in (session_of(f) for f in p["files"] + [p["cwd"]]) if s}
+            named |= {a for a in p["args"] if UUID.fullmatch(a)}
+    for f in folders:
+        sid = os.path.basename(f)
+        if sid in named or sid in recent_ids:
+            live.add(f)
+    return live
+
+
+def leftovers(procs, live, now):
+    """Processes nothing owns (parent gone) that run from an ended session's folder."""
+    return [p for p in procs
+            if p["ppid"] == 1 and not is_claude(p) and now - p["start"] > GRACE_S
+            and touches(p) and not (touches(p) & live)]
+
+
+def stale_folders(folders, live, procs, now, stopping=()):
+    """Ended sessions' folders that no process uses (other than those being stopped) and that
+    nothing changed in for FOLDER_QUIET_S."""
+    used = set()
+    for p in procs:
+        if p["pid"] not in stopping:
+            used |= touches(p)
+    return sorted(f for f, newest in folders.items()
+                  if f not in live and f not in used and now - newest > FOLDER_QUIET_S)
+
+
+def idle_checkers(procs, seen, mem_total_mb, mem_avail_mb, now):
+    """TypeScript checkers to stop while memory is short: big, and no CPU used for
+    CHECKER_IDLE_S. seen: pid -> [cpu, since] from earlier runs (updated here)."""
+    current = {}
+    for p in procs:
+        if not any(a.endswith("tsserver.js") for a in p["args"]):
+            continue
+        prev = seen.get(str(p["pid"]))
+        since = prev[1] if prev and prev[0] == p["cpu"] else now
+        current[str(p["pid"])] = [p["cpu"], since]
+    seen.clear()
+    seen.update(current)
+    if mem_avail_mb >= mem_total_mb * MEM_SHORT:
+        return []
+    return [p for p in procs if str(p["pid"]) in current and now - current[str(p["pid"])][1] >= CHECKER_IDLE_S
+            and p["rss_mb"] + p["swap_mb"] >= CHECKER_MIN_MB]
+
+
+# --- acting ---------------------------------------------------------------------------------
+
+def stop(pids):
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.time() + 10
+    while time.time() < deadline and any(os.path.exists(f"/proc/{p}") for p in pids):
+        time.sleep(0.5)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def size_mb(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for n in files:
+            try:
+                total += os.lstat(os.path.join(root, n)).st_size
+            except OSError:
+                pass
+    return total // (1024 * 1024)
+
+
+def quiet(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=600).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def caches(dry):
+    """The daily part: what it cleared, as text."""
+    done = []
+    if shutil.which("apt-get"):
+        mb = size_mb("/var/cache/apt/archives")
+        if mb and (dry or quiet(["sudo", "-n", "apt-get", "clean"])):
+            done.append(f"apt downloads {mb} MB")
+    mise = shutil.which("mise") or os.path.join(HOME, ".local/bin/mise")
+    if os.path.exists(mise) and not dry:
+        before = size_mb(os.path.join(HOME, ".cache/mise"))
+        if quiet([mise, "cache", "prune"]):
+            freed = before - size_mb(os.path.join(HOME, ".cache/mise"))
+            if freed > 0:
+                done.append(f"mise cache {freed} MB")
+    npx = os.path.join(HOME, ".npm/_npx")
+    now = time.time()
+    try:
+        old = [os.path.join(npx, n) for n in os.listdir(npx) if now - os.path.getmtime(os.path.join(npx, n)) > NPX_UNUSED_S]
+    except OSError:
+        old = []
+    if old:
+        mb = sum(size_mb(o) for o in old)
+        if not dry:
+            for o in old:
+                shutil.rmtree(o, ignore_errors=True)
+        done.append(f"{len(old)} npx install(s) unused for 30 days, {mb} MB")
+    if shutil.which("docker") and quiet(["docker", "info"]):
+        if dry:
+            done.append("Docker build cache unused for a week")
+        else:
+            r = subprocess.run(["docker", "builder", "prune", "-f", "--filter", "until=168h"],
+                               capture_output=True, text=True, timeout=600)
+            m = re.search(r"Total(?: reclaimed space)?:\s*(\S+)", r.stdout)
+            if m and m.group(1) not in ("0B", "0"):
+                done.append(f"Docker build cache {m.group(1)}")
+    return done
+
+
+def unused_images():
+    if not shutil.which("docker") or not quiet(["docker", "info"]):
+        return []
+    ids = subprocess.run(["docker", "ps", "-aq"], capture_output=True, text=True).stdout.split()
+    used = set(subprocess.run(["docker", "inspect", "--format", "{{.Image}}", *ids], capture_output=True,
+                              text=True).stdout.replace("sha256:", "").split()) if ids else set()
+    rows = subprocess.run(["docker", "images", "--no-trunc", "--format", "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}"],
+                          capture_output=True, text=True).stdout.splitlines()
+    return [f"{name} ({size})" for i, name, size in (r.split("\t") for r in rows if r.count("\t") == 2)
+            if i.replace("sha256:", "") not in used]
+
+
+def run(dry):
+    now = time.time()
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        state = json.load(open(STATE))
+    except (OSError, ValueError):
+        state = {}
+    procs = processes()
+    folders = session_folders()
+    live = live_sessions(procs, folders, recent_conversations(now))
+    mem = {l.split(":")[0]: int(l.split()[1]) // 1024 for l in open("/proc/meminfo")}
+    done = []
+
+    gone = leftovers(procs, live, now)
+    if gone:
+        if not dry:
+            stop([p["pid"] for p in gone])
+        mb = sum(p["rss_mb"] + p["swap_mb"] for p in gone)
+        done.append(f"stopped {len(gone)} leftover process(es) of ended sessions, {mb} MB: "
+                    + ", ".join(f"{os.path.basename(p['args'][0]) if p['args'] else p['comm']} ({p['pid']})" for p in gone))
+
+    checkers = idle_checkers(procs, state.setdefault("checkers", {}), mem["MemTotal"], mem["MemAvailable"], now)
+    if checkers:
+        if not dry:
+            stop([p["pid"] for p in checkers])
+        mb = sum(p["rss_mb"] + p["swap_mb"] for p in checkers)
+        done.append(f"stopped {len(checkers)} idle TypeScript checker(s) while memory was short, {mb} MB "
+                    "(they restart when next needed)")
+
+    stale = stale_folders(folders, live, procs, now, {p["pid"] for p in gone})
+    if stale:
+        mb = sum(size_mb(f) for f in stale)
+        if not dry:
+            for f in stale:
+                shutil.rmtree(f, ignore_errors=True)
+        done.append(f"deleted {len(stale)} temporary folder(s) of ended sessions, {mb} MB")
+
+    if dry or now - state.get("caches_at", 0) > CACHE_EVERY_S:
+        done += [f"cleared {c}" for c in caches(dry)]
+        if not dry:
+            state["caches_at"] = now
+
+    listed = [f"Docker image no container uses: {i}" for i in unused_images()]
+    summary = {"at": int(now), "done": done, "listed": listed}
+    if dry:
+        print("Would do:" if done else "Nothing to clean.")
+        for d in done:
+            print("  " + d)
+        for l in listed:
+            print("  (left alone) " + l)
+        return 0
+    state["last"] = summary
+    with open(STATE + ".tmp", "w") as fh:
+        json.dump(state, fh)
+    os.replace(STATE + ".tmp", STATE)
+    if done:
+        with open(LOG, "a") as fh:
+            for d in done:
+                fh.write(time.strftime("%Y-%m-%d %H:%M ", time.localtime(now)) + d + "\n")
+    for d in done:
+        print(d)
+    return 0
+
+
+def last():
+    """The last run's summary as one JSON line ({} before the first run)."""
+    try:
+        print(json.dumps(json.load(open(STATE)).get("last", {})))
+    except (OSError, ValueError):
+        print("{}")
+    return 0
+
+
+def main(argv):
+    if argv[:1] == ["last"]:
+        return last()
+    if argv[:1] in ([], ["run"], ["--dry-run"]) or argv == ["run", "--dry-run"]:
+        return run("--dry-run" in argv)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

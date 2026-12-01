@@ -1976,7 +1976,7 @@ exit 0
         self.assertNotEqual(rc, 0, out)
         self.assertIn("Couldn't check agentbox-2 for agents working outside its tabs", out)
         self.assertNotIn("closing=", calls)
-        rc, out, calls = self.box("close", "agentbox-2", "--force", FAKE_AGENTS_FAIL="1")
+        rc, out, calls = self.box("close", "agentbox-2", "--stop-agents", FAKE_AGENTS_FAIL="1")
         self.assertIn("closing=", calls)
 
     def test_what_the_box_reports_reaches_the_terminal_without_control_characters(self):
@@ -1987,11 +1987,21 @@ exit 0
         self.assertNotIn("\x1b", out)
         self.assertNotIn("\x07", out)
 
-    def test_close_goes_ahead_with_force_or_when_the_agent_is_idle(self):
-        for extra, env in ((("--force",), {"FAKE_AGENTS": self.WORKING}), ((), {"FAKE_AGENTS": self.IDLE})):
+    def test_close_goes_ahead_with_stop_agents_or_when_the_agent_is_idle(self):
+        for extra, env in ((("--stop-agents",), {"FAKE_AGENTS": self.WORKING}), ((), {"FAKE_AGENTS": self.IDLE})):
             rc, out, calls = self.box("close", "agentbox-2", *extra, **env)
             self.assertNotIn("agents working outside its tabs", out)
             self.assertIn("closing=", calls)   # down.sh started
+
+    def test_force_alone_doesnt_stop_a_working_agent(self):
+        # --force is for unpushed work: an agent once reran a refused resize with it and
+        # stopped a build runner's session mid-turn
+        for cmd in (("close", "agentbox-2"), ("resize", "cx33", "agentbox-2", "--yes")):
+            rc, out, calls = self.box(*cmd, "--force", FAKE_AGENTS=self.WORKING, BOX_MAX_TYPE="cx33")
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("rerun with --stop-agents (with the owner's OK)", out)
+            self.assertNotIn("closing=", calls)
+            self.assertNotIn("shutdown", calls)
 
     def test_tick_keeps_a_box_whose_agent_is_in_a_long_tool_call(self):
         # an old conversation but a busy process tree: box --agents reports it working
