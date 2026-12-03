@@ -365,15 +365,27 @@ write_alias() {
   local user="$1"
   mkdir -p "$(dirname "$SSH_CONFIG")"
   python3 - "$SSH_CONFIG" "$NAME" "$user" "$(python3 "$BOX_DIR/onboard.py" tailnet-host "$NAME")" <<'EOF'
-import re, sys
+import re, subprocess, sys
 path, name, user, host = sys.argv[1:]
 try:
     text = open(path).read()
 except FileNotFoundError:
     text = ""
+
+# Post-quantum key exchange first. OpenSSH before 9.0 offers the hybrid sntrup761x25519 but
+# prefers classical curve25519, so a session recorded today could be decrypted later. The line is
+# written only where this ssh needs it (9.0 and later already lead with a hybrid) and accepts it;
+# every default stays behind it as the fallback.
+PQ = "sntrup761x25519-sha512@openssh.com"
+def first_kex(*opts):
+    out = subprocess.run(["ssh", "-G", *opts, "agentbox-kex-probe"], capture_output=True, text=True).stdout
+    return next((l.split()[1].split(",")[0] for l in out.splitlines() if l.startswith("kexalgorithms ")), "")
+kex = ("" if first_kex().startswith(("mlkem", "sntrup")) or first_kex("-o", f"KexAlgorithms=^{PQ}") != PQ
+       else f"    KexAlgorithms ^{PQ}\n")
+
 # ControlMaster: the many short commands to a box share one connection.
 block = (f"Host {name}\n    HostName {host}\n    HostKeyAlias {name}\n    User {user}\n    ServerAliveInterval 30\n"
-         f"    ControlMaster auto\n    ControlPath ~/.ssh/cm-%C\n    ControlPersist 60\n")
+         f"{kex}    ControlMaster auto\n    ControlPath ~/.ssh/cm-%C\n    ControlPersist 60\n")
 pattern = re.compile(r"^Host %s\n(?:[ \t]+.*\n?)*" % re.escape(name), re.M)
 text = pattern.sub(block, text, count=1) if pattern.search(text) else text.rstrip("\n") + "\n\n" + block
 open(path, "w").write(text)
